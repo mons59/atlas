@@ -15,9 +15,14 @@ do
 
 	local function updateTitle(label)
 		if not (label:IsA("TextLabel") or label:IsA("TextButton")) then return end
+		if label.Name ~= "Title" or not (label.Parent and label.Parent.Name == "Bar") then return end
 		local text = string.lower(label.Text)
-		if not ((string.find(text, "atlas", 1, true) and string.find(text, "by", 1, true)) or string.find(text, "dphuc", 1, true)) then return end
-		if label.Name ~= "Title" and not (label.Parent and label.Parent.Name == "Bar") then return end
+		if string.find(text, "console", 1, true) or string.find(text, "điều khiển", 1, true) then return end
+		local inAtlas = typeof(_G.atlas) == "Instance" and label:IsDescendantOf(_G.atlas)
+		local matchesLegacy = (string.find(text, "atlas", 1, true) and string.find(text, "by", 1, true))
+			or string.find(text, "roblox", 1, true)
+			or string.find(text, "dphuc", 1, true)
+		if not inAtlas and not matchesLegacy then return end
 		label.Text = titleText
 		if watched[label] then return end
 		watched[label] = true
@@ -1286,8 +1291,13 @@ stopMovement = function()
 		end
 
 		if state.gyro then
-			state.gyro:Destroy()
+			pcall(function() state.gyro:Destroy() end)
 			state.gyro = nil
+		end
+
+		if state.faceAutoRotate ~= nil then
+			humanoid.AutoRotate = state.faceAutoRotate
+			state.faceAutoRotate = nil
 		end
 	end
 end
@@ -8048,11 +8058,22 @@ end))
 				connections:Cancel("flames2")
 			end
 		else
-			connections:Add("flames", workspace.PlayerFlames.ChildAdded:Connect(function(child)
+			local playerFlames = workspace:FindFirstChild("PlayerFlames")
+			if not playerFlames then
+				return
+			end
+
+			for _, child in ipairs(playerFlames:GetChildren()) do
+				if not tracked.flames[child] then
+					tracked.flames[child] = os.clock()
+				end
+			end
+
+			connections:Add("flames", playerFlames.ChildAdded:Connect(function(child)
 				tracked.flames[child] = os.clock()
 			end))
 
-			connections:Add("flames2", workspace.PlayerFlames.ChildRemoved:Connect(function(child)
+			connections:Add("flames2", playerFlames.ChildRemoved:Connect(function(child)
 				tracked.flames[child] = nil
 			end))
 		end
@@ -44061,6 +44082,7 @@ do
 									threadCount += 1
 									flameEntry.Dark = effectData.D
 									flameEntry.T = math.min(effectData.T, 6)
+									flameEntry.Size = 1.4 + 0.35 * (flameEntry.T - 1) / 5
 									flameEntry.Born = os.clock()
 									flameEntry.ExpiresAt = os.clock() + flameEntry.T
 
@@ -54155,12 +54177,18 @@ local qolIcons = {
 	end
 
 	function combat:FaceRefresh(flame)
-		local humanoid=getHumanoid()
+		local character = localPlayer.Character
+		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
 		if not flame then
-			if self.refreshRotate~=nil then humanoid.AutoRotate=self.refreshRotate;self.refreshRotate=nil end
+			if self.refreshRotate~=nil then
+				if humanoid then humanoid.AutoRotate=self.refreshRotate end
+				self.refreshRotate=nil
+			end
 			return false
 		end
-		local root=getRootPart();local point=Vector3.new(flame.Position.X,root.Position.Y,flame.Position.Z)
+		local root = character and character:FindFirstChild("HumanoidRootPart")
+		if not humanoid or not root or humanoid.Health <= 0 then return false end
+		local point=Vector3.new(flame.Position.X,root.Position.Y,flame.Position.Z)
 		if self:Flat(point-root.Position).Magnitude<0.2 then return false end
 		if self.refreshRotate==nil then self.refreshRotate=humanoid.AutoRotate end
 		humanoid.AutoRotate=false
@@ -55778,31 +55806,112 @@ end
 		end
 
 		setFacing = function(enabled)
-			if not enabled or threads:Get("face") then
+			local function restoreFaceRotate()
+				if state.faceAutoRotate ~= nil then
+					local ch = localPlayer.Character
+					local hum = ch and ch:FindFirstChildOfClass("Humanoid")
+					if hum then
+						hum.AutoRotate = state.faceAutoRotate
+					end
+					state.faceAutoRotate = nil
+				end
+			end
+
+			local function isNormalFlame(flameKey, flameVal, now)
+				local isVirtual = type(flameVal) == "table"
+				if isVirtual then
+					if flameVal.Dark then
+						return false, nil, nil, nil
+					end
+					if flameVal.ExpiresAt and flameVal.ExpiresAt <= now then
+						tracked.flames[flameKey] = nil
+						return false, nil, nil, nil
+					end
+					local rem = (flameVal.ExpiresAt and (flameVal.ExpiresAt - now)) or tonumber(flameVal.T) or 0
+					if rem <= 0 then
+						return false, nil, nil, nil
+					end
+					local age = flameVal.Born and (now - flameVal.Born) or math.max(0, 6 - rem)
+					return true, flameVal, age, rem
+				end
+
+				if typeof(flameKey) ~= "Instance" or not flameKey.Parent then
+					tracked.flames[flameKey] = nil
+					return false, nil, nil, nil
+				end
+
+				local pf = flameKey:FindFirstChild("PF") or flameKey:FindFirstChildOfClass("ParticleEmitter")
+				if not pf or not pf:IsA("ParticleEmitter") then
+					return false, nil, nil, nil
+				end
+
+				local colorKps = pf.Color and pf.Color.Keypoints
+				local green = colorKps and colorKps[1] and colorKps[1].Value.G or 0
+				if green <= 0.2 then
+					return false, nil, nil, nil
+				end
+
+				local sizeKps = pf.Size and pf.Size.Keypoints
+				local sizeVal = sizeKps and sizeKps[1] and sizeKps[1].Value or 1
+				if sizeVal <= 0.1 then
+					return false, nil, nil, nil
+				end
+
+				local age = type(flameVal) == "number" and (now - flameVal) or 0
+				return true, flameKey, age, nil
+			end
+
+			local existingThread = threads:Get("face")
+			local isAlive = existingThread and coroutine.status(existingThread) ~= "dead"
+
+			if not enabled or isAlive then
 				if not enabled and not cfg.face.balloons and not cfg.face.gballoons and not cfg.face.bubbles and not cfg.face.gbubbles and not cfg.face.blooms and not cfg.face.center and not cfg.face.fires and not cfg.rbc.betterrefreshflames then
 					threads:Cancel("face")
 					state.stopdig = nil
+					restoreFaceRotate()
 
 					if not state.questgyro and state.gyro then
-						state.gyro:Destroy()
+						pcall(function() state.gyro:Destroy() end)
 						state.gyro = nil
 					end
 				end
 			else
+				if existingThread then
+					threads:Cancel("face")
+				end
+
 				threads:Add("face", function()
 					while RunService.Heartbeat:Wait() do
-						if not cfg.autofarm.enabled or not (not state.stop and not state.stopface) then
-							state.rbcCombat:FaceRefresh(nil)
-							if not state.questgyro and state.gyro then
-								state.gyro:Destroy()
-								state.gyro = nil
-							else
+						pcall(function()
+							local character = localPlayer.Character
+							local rootPart = character and character:FindFirstChild("HumanoidRootPart")
+							local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+
+							if not rootPart or not humanoid or humanoid.Health <= 0 then
+								if state.rbcCombat then state.rbcCombat:FaceRefresh(nil) end
+								restoreFaceRotate()
 								state.stopdig = nil
+								if not state.questgyro and state.gyro then
+									pcall(function() state.gyro:Destroy() end)
+									state.gyro = nil
+								end
+								return
 							end
-						else
+
+							if not cfg.autofarm.enabled or state.stop or state.stopface then
+								if state.rbcCombat then state.rbcCombat:FaceRefresh(nil) end
+								restoreFaceRotate()
+								if not state.questgyro and state.gyro then
+									pcall(function() state.gyro:Destroy() end)
+									state.gyro = nil
+								end
+								state.stopdig = nil
+								return
+							end
+
 							local faceTarget = nil
 							if not (cfg.face.fires and cfg.face.refresh) and not cfg.rbc.betterrefreshflames then state.stopdig = nil end
-							local field = getFieldAt(getRootPart().Position)
+							local field = getFieldAt(rootPart.Position)
 
 							if field then
 								if cfg.face.bubbles then
@@ -55811,7 +55920,7 @@ end
 											k = bubble
 										end
 
-										if distanceTo(k.Position, true) > 6 then
+										if k and k.Position and distanceTo(k.Position, true) > 6 then
 											if getFieldAt(k.Position) == field then
 												local distance = distanceTo(k.Position, true)
 
@@ -55829,7 +55938,7 @@ end
 											k = bubble
 										end
 
-										if not ((k.Name ~= true or not k.Gold) and (k.Name == true or k.BrickColor.Name ~= "Fire Yellow") or not (not not (distanceTo(k.Position, true) > 6) and getFieldAt(k.Position) == field)) then
+										if k and k.Position and not ((k.Name ~= true or not k.Gold) and (k.Name == true or k.BrickColor.Name ~= "Fire Yellow") or not (not not (distanceTo(k.Position, true) > 6) and getFieldAt(k.Position) == field)) then
 											local distance = distanceTo(k.Position, true)
 
 											if not faceTarget or faceTarget.d < distance then
@@ -55879,65 +55988,85 @@ end
 									end
 								end
 
-								if not cfg.face.fires or not cfg.face.refresh then
-									if cfg.face.fires then
+								if cfg.face.fires then
+									if not connections:Get("flames") then
+										watchFlames(true)
+									end
+
+									local now = os.clock()
+									if not cfg.face.refresh then
+										local bestNear = nil
+										local bestFar = nil
+
 										for k, flame in pairs(tracked.flames) do
-											local flameIsObject = type(flame) ~= "number"
-
-											if flameIsObject then
-												k = flame
-											end
-
-											if (not flameIsObject and not (not k:FindFirstChild("PF") or not (not not (k.PF.Size.Keypoints[1].Value > 1.4) and k.PF.Color.Keypoints[1].Value.G > 0.2)) or not (not flameIsObject or not (not not (k.Size > 1.4) and not k.Dark))) and getFieldAt(k.Position) == field then
-												local distance = distanceTo(k.Position, true)
-
-												if distance > 4 and (not faceTarget or distance < faceTarget.d) then
-													faceTarget = { d = distance, v = k }
+											local okFlame, flameObj = isNormalFlame(k, flame, now)
+											if okFlame and flameObj and flameObj.Position and getFieldAt(flameObj.Position) == field then
+												local distance = distanceTo(flameObj.Position, true)
+												if distance > 0.5 then
+													if distance <= 32 then
+														if not bestNear or distance < bestNear.d then
+															bestNear = { flame = true, d = distance, v = flameObj }
+														end
+													elseif not bestFar or distance < bestFar.d then
+														bestFar = { flame = true, d = distance, v = flameObj }
+													end
 												end
 											end
 										end
-									end
-								else
-									local stopdig = nil
 
-									for k, flame in pairs(tracked.flames) do
-										local flameIsObject = type(flame) ~= "number"
-
-										if flameIsObject then
-											k = flame
+										if bestNear then
+											faceTarget = bestNear
+										elseif bestFar and (not faceTarget or bestFar.d < faceTarget.d) then
+											faceTarget = bestFar
 										end
-
-										if not (not flameIsObject and not (not k:FindFirstChild("PF") or not (not not (k.PF.Size.Keypoints[1].Value > 1.4) and k.PF.Color.Keypoints[1].Value.G > 0.2))) then
-											if not flameIsObject then
-												continue
-											end
-
-											if not (not not (k.Size > 1.4) and not k.Dark) then
-												continue
-											end
-										end
-
-										if getFieldAt(k.Position) == field then
-											local distance = distanceTo(k.Position, true)
-
-											if not ((not flameIsObject or not (not not (k.T > 3) and distance < 30)) and not (not flameIsObject and not (not (os.clock() - flame < 3) or not (distance < 30)))) then
-												stopdig = true
-											end
-
-											if (not flameIsObject or not (k.T < 3) or not (not not (distance > 4) and distance < 30)) and not (not flameIsObject and not not (os.clock() - flame > 3) and not not (distance > 4) and distance < 30) or not (not faceTarget or not faceTarget.flame or distance < faceTarget.d) then
-												if distance > 4 and (not faceTarget or not faceTarget.flame and distance < faceTarget.d) then
-													faceTarget = { d = distance, v = k }
-												end
-											else
-												faceTarget = { flame = true, d = distance, v = k }
-											end
-										end
-									end
-
-									if not faceTarget or not faceTarget.flame then
-										state.stopdig = stopdig
 									else
-										state.stopdig = nil
+										local scorch = buffs and buffs["Scorching Star Aura"]
+										local stopdig = nil
+										local bestReady = nil
+										local bestFallback = nil
+
+										for k, flame in pairs(tracked.flames) do
+											local okFlame, flameObj, age, rem = isNormalFlame(k, flame, now)
+											if okFlame and flameObj and flameObj.Position and getFieldAt(flameObj.Position) == field then
+												local distance = distanceTo(flameObj.Position, true)
+												if distance > 0.5 and distance < 32 then
+													local readyToRefresh = false
+													local holdForRefresh = false
+
+													if scorch then
+														readyToRefresh = (rem and rem > 0 and rem <= 1.8) or (not rem and age >= 2.2)
+														holdForRefresh = (rem and rem > 1.8 and rem <= 3.0) or (not rem and age >= 1.2 and age < 2.2)
+													else
+														readyToRefresh = (rem and rem > 0 and rem <= 3.2) or (not rem and age >= 1.5)
+														holdForRefresh = (rem and rem > 3.2 and rem <= 4.5) or (not rem and age >= 0.5 and age < 1.5)
+													end
+
+													if holdForRefresh then
+														stopdig = true
+													end
+
+													if readyToRefresh then
+														local urgency = rem or math.max(0, 6 - age)
+														if not bestReady or urgency < bestReady.u or (math.abs(urgency - bestReady.u) < 0.25 and distance < bestReady.d) then
+															bestReady = { flame = true, d = distance, u = urgency, v = flameObj }
+														end
+													elseif not bestFallback or distance < bestFallback.d then
+														bestFallback = { d = distance, v = flameObj }
+													end
+												end
+											end
+										end
+
+										if bestReady then
+											faceTarget = bestReady
+											state.stopdig = nil
+										else
+											if bestFallback then
+												faceTarget = bestFallback
+											end
+											local okCol, collector = pcall(gameApi.Cache, gameApi, "EquippedCollector")
+											state.stopdig = (okCol and collector == "Dark Scythe") and stopdig or nil
+										end
 									end
 								end
 
@@ -55952,10 +56081,14 @@ end
 								state.stopdig = hold or nil
 								if flame then state.stopdig = not state.rbcCombat:FaceRefresh(flame) or nil else state.rbcCombat:FaceRefresh(nil) end
 							end
-							if state.rbcCombat.refreshRotate~=nil then
+							if state.rbcCombat and state.rbcCombat.refreshRotate~=nil then
 								-- Flame refresh already established the facing direction.
 							elseif cfg.face.method ~= "BodyGyro" then
-								if faceTarget then
+								restoreFaceRotate()
+								if state.gyro and not state.questgyro then
+									state.gyro.MaxTorque = Vector3.new(0, 0, 0)
+								end
+								if faceTarget and faceTarget.v and faceTarget.v.Position then
 									if UserInputService.MouseIcon ~= "rbxasset://textures/MouseLockedCursor.png" then
 										input.prepareInput()
 										input.pressKey(Enum.KeyCode.LeftShift)
@@ -55966,25 +56099,45 @@ end
 									currentCamera.CFrame = CFrame.lookAt(currentCamera.CFrame.Position, Vector3.new(position2.X, currentCamera.CFrame.Position.Y - 30, position2.Z))
 								end
 							else
-								local rootPart = getRootPart()
 								local gyro = state.gyro
 
-								if not gyro then
+								if not gyro or gyro.Parent ~= rootPart then
+									if gyro then
+										pcall(function() gyro:Destroy() end)
+									end
 									gyro = Instance.new("BodyGyro")
 									state.gyro = gyro
-									gyro.D = 0
-									gyro.P = 5000
+									gyro.D = 150
+									gyro.P = 30000
+									gyro.MaxTorque = Vector3.new(0, 0, 0)
 									gyro.Parent = rootPart
 								end
 
-								if not faceTarget then
+								if not faceTarget or not faceTarget.v or not faceTarget.v.Position then
 									gyro.MaxTorque = Vector3.new(0, 0, 0)
+									restoreFaceRotate()
 								else
-									gyro.MaxTorque = Vector3.new(0, math.huge, 0)
-									gyro.CFrame = CFrame.new(rootPart.Position, faceTarget.v.Position)
+									local targetPos = faceTarget.v.Position
+									local flatPos = Vector3.new(targetPos.X, rootPart.Position.Y, targetPos.Z)
+									local flatDelta = flatPos - rootPart.Position
+									if flatDelta.Magnitude > 0.1 then
+										local lookCf = CFrame.lookAt(rootPart.Position, flatPos)
+										if state.faceAutoRotate == nil then
+											state.faceAutoRotate = humanoid.AutoRotate
+										end
+										humanoid.AutoRotate = false
+										gyro.MaxTorque = Vector3.new(0, math.huge, 0)
+										gyro.CFrame = lookCf
+										if not state.fasttween and not rootPart.Anchored and not humanoid.Sit then
+											rootPart.CFrame = lookCf
+										end
+									else
+										gyro.MaxTorque = Vector3.new(0, 0, 0)
+										restoreFaceRotate()
+									end
 								end
 							end
-						end
+						end)
 					end
 				end)
 			end
