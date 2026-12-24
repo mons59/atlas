@@ -1,7 +1,7 @@
--- T-Roblox Group
+-- dphuc
 -- Apply branding before the startup guard, including an already-running window.
 do
-	local titleText = "T-Roblox Group"
+	local titleText = "dphuc"
 	local connections = _G.AtlasTitleConnections
 	if type(connections) == "table" then
 		for _, connection in pairs(connections) do
@@ -16,7 +16,7 @@ do
 	local function updateTitle(label)
 		if not (label:IsA("TextLabel") or label:IsA("TextButton")) then return end
 		local text = string.lower(label.Text)
-		if not ((string.find(text, "atlas", 1, true) and string.find(text, "by", 1, true)) or string.find(text, "t-roblox", 1, true)) then return end
+		if not ((string.find(text, "atlas", 1, true) and string.find(text, "by", 1, true)) or string.find(text, "dphuc", 1, true)) then return end
 		if label.Name ~= "Title" and not (label.Parent and label.Parent.Name == "Bar") then return end
 		label.Text = titleText
 		if watched[label] then return end
@@ -1515,7 +1515,7 @@ local function saveConfig(cacheOnly)
 	end)
 	if not ok and os.clock()-configStore.lastError>10 then
 		configStore.lastError=os.clock()
-		warn("T-Roblox Group: settings could not be saved: "..tostring(err))
+		warn("dphuc: settings could not be saved: "..tostring(err))
 	end
 	return ok
 end
@@ -1822,7 +1822,7 @@ do
 		["Apply Higher Level To Selected Types"] = "Áp dụng cấp cao hơn cho loại đã chọn",
 		["At destination: "] = "Đã tới đích: ",
 		["Atlas Console"] = "Bảng điều khiển Atlas",
-		["T-Roblox Group"] = "T-Roblox Group",
+		["dphuc"] = "dphuc",
 		["Attach a locally rendered PNG of rare materials gained/used per active RBC hour. No treats or royal jelly."] = "Đính kèm ảnh PNG vẽ tại máy về vật phẩm hiếm nhận/dùng mỗi giờ RBC. Không tính Treat hay Royal Jelly.",
 		["Auto Activate"] = "Tự động kích hoạt",
 		["Auto Ant Amulet"] = "Tự lấy Ant Amulet",
@@ -3284,7 +3284,7 @@ connections:Add("stopdrag", UserInputService.InputEnded:Connect(function(n)
 	end
 end))
 
-	local title = "T-Roblox Group"
+	local title = "dphuc"
 	local uicolor = _G.uicolor and _G.uicolor or Color3.fromRGB(41, 74, 122)
 	local isDesktop = ScreenGui.AbsoluteSize.X >= 850 and ScreenGui.AbsoluteSize.Y >= 500
 
@@ -4010,7 +4010,7 @@ end))
 	do
 		local clone = uiParts.bar:Clone()
 		local indicator = clone.Indicator
-		clone.Title.Text = "T-Roblox Group"
+		clone.Title.Text = "dphuc"
 		clone.Parent = ImageLabel
 
 		local windowExpanded = true
@@ -8557,7 +8557,7 @@ do
 		for first=1,math.max(1,#rows),14 do
 			local png=self:RenderRareGraph(rows,first,math.min(#rows,first+13))
 			local boundary="AtlasRareGraphBoundary"
-			local payload={username="T-Roblox Group",embeds={{title="RBC GRAPH - Rares Only",description="Gained vs used per active RBC hour. Observed inventory deltas; excludes treats and royal jelly.",image={url="attachment://rbc-rares.png"}}}}
+			local payload={username="dphuc",embeds={{title="RBC GRAPH - Rares Only",description="Gained vs used per active RBC hour. Observed inventory deltas; excludes treats and royal jelly.",image={url="attachment://rbc-rares.png"}}}}
 			local body="--"..boundary.."\r\nContent-Disposition: form-data; name=\"payload_json\"\r\nContent-Type: application/json\r\n\r\n"..HttpService:JSONEncode(payload).."\r\n--"..boundary.."\r\nContent-Disposition: form-data; name=\"files[0]\"; filename=\"rbc-rares.png\"\r\nContent-Type: image/png\r\n\r\n"..png.."\r\n--"..boundary.."--\r\n"
 			httprequest({Method="POST",Url=cfg.webhook.url,Headers={["Content-Type"]="multipart/form-data; boundary="..boundary},Body=body},"Failed to send RBC rare graph:")
 		end
@@ -78444,7 +78444,7 @@ rbcUpgradeFolder.AddSwitch("Auto Upgrade Thông Minh", nil, "rbc", "smartupgrade
 					else
 						saveConfig()
 						_G.AtlasByBlubRequestedConfig=config2..".json"
-						loadstring(game:HttpGet("https://raw.githubusercontent.com/vn2509671vn/TRobloxAtlasMod/main/TRobloxAtlasMod"))()
+						loadstring(game:HttpGet(_G.scripturl or "https://raw.githubusercontent.com/mons59/atlas/main/atlas_recovered.lua"))()
 					end
 				end, 86)
 
