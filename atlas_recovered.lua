@@ -851,6 +851,11 @@ local cfg = {
 		printereggs = false,
 		nectarcondenser = false,
 		nectars = false,
+		autoblender = false,
+		blenderitem = "BlueExtract",
+		blenderamount = 1,
+		blenderrepeat = true,
+		blenderusetickets = false,
 	},
 	webhook = {
 		rbcgraph = false,
@@ -1488,7 +1493,7 @@ function configStore:Import(value)
 	return result
 end
 configStore.customKeys={
- toys={"routebuilder"},
+ toys={"routebuilder","autoblender","blenderitem","blenderamount","blenderrepeat","blenderusetickets"},
  dev={"showpanel"},
  vars={"antislide","playerdensity"},
  progression={"amuletprogression","amuletant","amuletmoon","amuletstar","ssa","prefercolor","color","keepblue","giftedcounts","ungiftedcounts","giftedtype","ungiftedtype","giftedcount","ungiftedcount","jellybudget","jellyreserve","selectedcell","targettype","targetstatus","autolevel","level","catchup","levelcolor","prioritytypes","prioritylevels","celllevels","prioritytype","prioritylevel","treatbudget","treatreserve","cloud","cloudbudget","beans","beanbudget","vicious","giftedselection","ungiftedselection","priorityselection","viciousmin","viciousmax","stopviciousafterbuy","buytreats","buyjelly","buyjellyamount","buyjellymax","targetbuild","autoplaybook","pbpurchase","pbquests","pbcombat","pbtoys","pbhive","pbplanters","pbfarming"},
@@ -2858,6 +2863,50 @@ do
 		["unavailable"] = "chưa có dữ liệu",
 		["unknown field"] = "bãi không xác định",
 		["waiting"] = "đang chờ",
+		["Auto Blender"] = "Tự động Máy xay (Auto Blender)",
+		["Blender Item"] = "Vật phẩm chế tạo",
+		["Craft Amount"] = "Số lượng chế mỗi lần",
+		["Repeat When Done"] = "Tự lặp lại khi chế xong",
+		["Use Tickets To Speed Up"] = "Dùng Ticket để hoàn thành nhanh",
+		["Craft amount must be a positive integer"] = "Số lượng chế tạo phải là số nguyên dương",
+		["Status: Idle"] = "Trạng thái: Đang rảnh",
+		["Status: "] = "Trạng thái: ",
+		["Idle"] = "Đang rảnh",
+		["Idle (enable Auto Toys)"] = "Đang rảnh (cần bật Auto Toys)",
+		["Badge Bearers Guild locked"] = "Chưa mở cổng Badge Bearers Guild",
+		["Paused (Robo Repair active)"] = "Tạm dừng (Robo Repair đang chạy)",
+		["Crafting "] = "Đang chế ",
+		["Ready to claim "] = "Sẵn sàng nhận ",
+		["Ready to craft "] = "Sẵn sàng chế ",
+		["Missing ingredients: "] = "Thiếu nguyên liệu: ",
+		["Recipe unavailable"] = "Không tìm thấy công thức",
+		["Waiting for game data..."] = "Đang chờ dữ liệu game...",
+		["RedExtract"] = "Red Extract",
+		["BlueExtract"] = "Blue Extract",
+		["Enzymes"] = "Enzymes",
+		["Oil"] = "Oil",
+		["Glue"] = "Glue",
+		["TropicalDrink"] = "Tropical Drink",
+		["MoonCharm"] = "Moon Charm",
+		["Glitter"] = "Glitter",
+		["StarJelly"] = "Star Jelly",
+		["PurplePotion"] = "Purple Potion",
+		["SoftWax"] = "Soft Wax",
+		["HardWax"] = "Hard Wax",
+		["SwirledWax"] = "Swirled Wax",
+		["CausticWax"] = "Caustic Wax",
+		["FieldDice"] = "Field Dice",
+		["SmoothDice"] = "Smooth Dice",
+		["LoadedDice"] = "Loaded Dice",
+		["SuperSmoothie"] = "Super Smoothie",
+		["Turpentine"] = "Turpentine",
+		["SunflowerSeed"] = "Sunflower Seed",
+		["RoyalJelly"] = "Royal Jelly",
+		["MagicBean"] = "Magic Bean",
+		["CloudVial"] = "Cloud Vial",
+		["Neonberry"] = "Neonberry",
+		["Honeysuckle"] = "Honeysuckle",
+		["StarTreat"] = "Star Treat",
 	}
 
 	local function tr(text)
@@ -57958,6 +58007,330 @@ end
 			end
 		end
 
+		local autoBlender = {
+			statusLabel = nil,
+			placedByAuto = false,
+			claimToFinish = false,
+			nextAttempt = nil,
+			lastMissingKey = nil,
+		}
+		state.autoBlender = autoBlender
+
+		function autoBlender:GetConfig()
+			local recipe = cfg.toys.blenderitem
+			if type(recipe) ~= "string" or not locations.blender[recipe] then
+				recipe = "BlueExtract"
+			end
+			local amount = tonumber(cfg.toys.blenderamount)
+			if not amount or amount ~= amount or amount < 1 then
+				amount = 1
+			else
+				amount = math.floor(amount)
+			end
+			return recipe, amount, cfg.toys.blenderrepeat == true, cfg.toys.blenderusetickets == true
+		end
+
+		function autoBlender:IsGateOpen()
+			local gates = workspace:FindFirstChild("Gates")
+			local gate = gates and gates:FindFirstChild("Badge Build Gate")
+			local door = gate and gate:FindFirstChild("Door")
+			local beeCount = state.bees
+			if beeCount == nil then
+				local gate15 = gates and gates:FindFirstChild("15 Bee Gate")
+				local door15 = gate15 and gate15:FindFirstChild("Door")
+				beeCount = (door15 and door15:IsA("BasePart") and not door15.CanCollide) and 15 or 0
+			end
+			return beeCount >= 15 and door ~= nil and door:IsA("BasePart") and not door.CanCollide
+		end
+
+		function autoBlender:GetProgress(playerCache)
+			local blenderState = playerCache and playerCache.BlenderState
+			if not blenderState then
+				return nil
+			end
+			local ok, recipeInfo = pcall(secureCall, gameApi.Blender, blenderState.Recipe)
+			local count = math.max(1, tonumber(blenderState.Count) or 1)
+			if not ok or type(recipeInfo) ~= "table" or not tonumber(recipeInfo.Time) or recipeInfo.Time <= 0 then
+				return {
+					recipe = tostring(blenderState.Recipe or "?"),
+					count = count,
+					ready = 0,
+					remaining = 0,
+					isDone = false,
+					recipeInfo = nil,
+				}
+			end
+			local totalTime = count * recipeInfo.Time
+			local baseElapsed = (playerCache.PlaytimeAtLoad or 0) + (playerCache.OfflineProgressTime or 0)
+			local loadTime = playerCache.LoadTime or 0
+			local startTime = blenderState.StartTime or 0
+			local elapsed = baseElapsed + (workspace:GetServerTimeNow() - loadTime) - startTime
+			local ready = math.floor(math.clamp(elapsed / totalTime, 0, 1) * count)
+			local remaining = math.max(0, totalTime - elapsed)
+			return {
+				recipe = blenderState.Recipe,
+				count = count,
+				ready = ready,
+				remaining = remaining,
+				isDone = ready >= count,
+				recipeInfo = recipeInfo,
+			}
+		end
+
+		function autoBlender:CheckMissing(playerCache, recipe, amount)
+			local ok, recipeInfo = pcall(secureCall, gameApi.Blender, recipe)
+			if not ok or type(recipeInfo) ~= "table" or type(recipeInfo.Ingredients) ~= "table" then
+				return nil, nil
+			end
+			local missing = {}
+			for _, ingredient in ipairs(recipeInfo.Ingredients) do
+				local needed = ingredient.Amount * amount
+				local req = { Category = ingredient.Category, Type = ingredient.Type, Amount = needed }
+				local hasOk, hasItem = pcall(secureCall, gameApi.ItemPackages.PlayerHas, req, playerCache)
+				if not hasOk or not hasItem then
+					local deficit = needed
+					if ingredient.Category == "Eggs" then
+						deficit = math.max(1, needed - ((playerCache.Eggs or {})[ingredient.Type] or 0))
+					elseif ingredient.Category == "Honey" then
+						local coreStats = localPlayer:FindFirstChild("CoreStats")
+						local honeyObj = coreStats and coreStats:FindFirstChild("Honey")
+						deficit = math.max(1, needed - (honeyObj and honeyObj.Value or 0))
+					end
+					table.insert(missing, {
+						Category = ingredient.Category,
+						Type = ingredient.Type or ingredient.Category or "?",
+						Amount = deficit,
+					})
+				end
+			end
+			return missing, recipeInfo
+		end
+
+		function autoBlender:FormatMissing(missing)
+			local parts = {}
+			local limit = math.min(#missing, 3)
+			for i = 1, limit do
+				local item = missing[i]
+				table.insert(parts, tostring(item.Amount) .. "x " .. ui.Tr(item.Type))
+			end
+			local text = table.concat(parts, ", ")
+			if #missing > limit then
+				text = text .. " (+" .. tostring(#missing - limit) .. ")"
+			end
+			return text
+		end
+
+		function autoBlender:RenderStatus(text)
+			if self.statusLabel and self.statusLabel.Parent and self.statusLabel.Text ~= text then
+				self.statusLabel.Text = text
+			end
+		end
+
+		function autoBlender:RefreshStatus(playerCache)
+			if not self.statusLabel or not self.statusLabel.Parent then
+				return
+			end
+			if not playerCache then
+				if not gameApi.ClientStatCache or not secureCall then
+					self:RenderStatus(ui.Tr("Status: ") .. ui.Tr("Waiting for game data..."))
+					return
+				end
+				local ok, cached = pcall(gameApi.Cache, gameApi)
+				if not ok or type(cached) ~= "table" then
+					self:RenderStatus(ui.Tr("Status: ") .. ui.Tr("Waiting for game data..."))
+					return
+				end
+				playerCache = cached
+			end
+
+			local progress = self:GetProgress(playerCache)
+			if progress then
+				if progress.isDone then
+					self:RenderStatus(ui.Tr("Status: ") .. ui.Tr("Ready to claim ") .. tostring(progress.count) .. "x " .. ui.Tr(progress.recipe))
+				else
+					self:RenderStatus(ui.Tr("Status: ") .. ui.Tr("Crafting ") .. tostring(progress.count) .. "x " .. ui.Tr(progress.recipe) .. " (" .. tostring(progress.ready) .. "/" .. tostring(progress.count) .. ", " .. formatTime(progress.remaining) .. ")")
+				end
+				return
+			end
+
+			if self.claimToFinish then
+				self:DisableOneShot("Completed batch (Repeat off)")
+			end
+
+			if not cfg.toys.autoblender then
+				self:RenderStatus(ui.Tr("Status: ") .. ui.Tr("Idle"))
+				return
+			end
+			if state.roboRepair and state.roboRepair:IsActive() then
+				self:RenderStatus(ui.Tr("Status: ") .. ui.Tr("Paused (Robo Repair active)"))
+				return
+			end
+			if not cfg.toys.enabled then
+				self:RenderStatus(ui.Tr("Status: ") .. ui.Tr("Idle (enable Auto Toys)"))
+				return
+			end
+			if not self:IsGateOpen() then
+				self:RenderStatus(ui.Tr("Status: ") .. ui.Tr("Badge Bearers Guild locked"))
+				return
+			end
+
+			local recipe, amount = self:GetConfig()
+			local missing, recipeInfo = self:CheckMissing(playerCache, recipe, amount)
+			if not recipeInfo then
+				self:RenderStatus(ui.Tr("Status: ") .. ui.Tr("Recipe unavailable"))
+			elseif #missing > 0 then
+				self:RenderStatus(ui.Tr("Status: ") .. ui.Tr("Missing ingredients: ") .. self:FormatMissing(missing))
+			else
+				self:RenderStatus(ui.Tr("Status: ") .. ui.Tr("Idle") .. " · " .. ui.Tr("Ready to craft ") .. tostring(amount) .. "x " .. ui.Tr(recipe))
+			end
+		end
+
+		function autoBlender:OnConfigChanged()
+			self.nextAttempt = nil
+			self.lastMissingKey = nil
+			if cfg.toys.blenderrepeat then
+				self.claimToFinish = false
+			end
+			self:RefreshStatus()
+		end
+
+		function autoBlender:OnToggle(enabled)
+			self.placedByAuto = false
+			self.claimToFinish = false
+			self.nextAttempt = nil
+			self.lastMissingKey = nil
+			if enabled and configStore.ready and not cfg.toys.enabled then
+				ui.Notify("Auto Blender", "Auto toys also needs to be enabled")
+			end
+			self:RefreshStatus()
+		end
+
+		function autoBlender:DisableOneShot(reason)
+			self.placedByAuto = false
+			self.claimToFinish = false
+			logger.log("Auto Blender:", reason)
+			if controls["Auto Blender"] then
+				controls["Auto Blender"].Set(false)
+			else
+				cfg.toys.autoblender = false
+				saveConfig()
+			end
+		end
+
+		function autoBlender:Step()
+			if not cfg.toys.autoblender then
+				return
+			end
+			if state.roboRepair and state.roboRepair:IsActive() then
+				self:RefreshStatus()
+				return
+			end
+
+			local okCache, playerCache = pcall(gameApi.Cache, gameApi)
+			if not okCache or type(playerCache) ~= "table" then
+				return
+			end
+
+			local recipe, amount, repeatEnabled, useTickets = self:GetConfig()
+			local progress = self:GetProgress(playerCache)
+
+			if progress then
+				self:RefreshStatus(playerCache)
+				if progress.isDone then
+					if not self:IsGateOpen() then
+						return
+					end
+					self.claimToFinish = (not repeatEnabled) and self.placedByAuto
+					useBlender(nil, nil, nil, nil, true)
+					return
+				end
+
+				if useTickets and (self.placedByAuto or progress.recipe == recipe) and progress.recipeInfo and tonumber(progress.recipeInfo.AutoCompletePerTicket) and progress.recipeInfo.AutoCompletePerTicket > 0 and self:IsGateOpen() then
+					local remainingCount = math.max(1, progress.count - progress.ready)
+					local ticketCost = math.ceil(remainingCount / progress.recipeInfo.AutoCompletePerTicket)
+					if inventory:Has({ Ticket = ticketCost }) then
+						logger.log("Auto Blender: Speeding up x" .. tostring(progress.count), progress.recipe, "with", ticketCost, "Ticket(s)")
+						goTo(workspace.Toys.Blender.Platform.Position, "Blender")
+						gameApi:Event("BlenderCommand", "SpeedUpOrder")
+						gameApi:CacheUpdate()
+						setTimer("Blender", os.time() + 1)
+						local updatedCache = gameApi:Cache()
+						if updatedCache and not updatedCache.BlenderState and not repeatEnabled and self.placedByAuto then
+							self:DisableOneShot("Completed batch via Tickets (Repeat off)")
+						end
+						self:RefreshStatus(updatedCache)
+						return
+					end
+				end
+
+				setTimer("Blender", os.time() + math.max(1, math.ceil(progress.remaining)))
+				return
+			end
+
+			if self.claimToFinish then
+				self:DisableOneShot("Completed batch (Repeat off)")
+				self:RefreshStatus(playerCache)
+				return
+			end
+
+			if not self:IsGateOpen() then
+				self:RefreshStatus(playerCache)
+				self.nextAttempt = os.clock() + 30
+				return
+			end
+
+			if self.nextAttempt and os.clock() < self.nextAttempt then
+				self:RefreshStatus(playerCache)
+				return
+			end
+
+			local missing, recipeInfo = self:CheckMissing(playerCache, recipe, amount)
+			if not recipeInfo then
+				self:RefreshStatus(playerCache)
+				self.nextAttempt = os.clock() + 15
+				return
+			end
+
+			if #missing > 0 then
+				local keyParts = {}
+				for _, item in ipairs(missing) do
+					table.insert(keyParts, tostring(item.Amount) .. "x " .. tostring(item.Type))
+				end
+				local missingKey = table.concat(keyParts, ", ")
+				if self.lastMissingKey ~= missingKey then
+					self.lastMissingKey = missingKey
+					logger.log("Auto Blender: Missing ingredients for x" .. tostring(amount), recipe .. ":", missingKey)
+				end
+				self:RefreshStatus(playerCache)
+				self.nextAttempt = os.clock() + 15
+				return
+			end
+
+			self.lastMissingKey = nil
+			local beforeCount = ((playerCache.Eggs or {})[recipe] or 0)
+			useBlender(recipe, amount, useTickets, "Auto Blender:")
+			local afterCache = gameApi:Cache()
+
+			if afterCache and afterCache.BlenderState then
+				self.placedByAuto = true
+				self.claimToFinish = false
+				self.nextAttempt = os.clock() + 2
+			else
+				local afterCount = ((afterCache and afterCache.Eggs or {})[recipe] or 0)
+				if afterCount > beforeCount then
+					if not repeatEnabled then
+						self:DisableOneShot("Completed x" .. tostring(amount) .. " " .. recipe .. " (Repeat off)")
+					else
+						self.nextAttempt = os.clock() + 2
+					end
+				else
+					self.nextAttempt = os.clock() + 15
+				end
+			end
+
+			self:RefreshStatus(afterCache)
+		end
+
 		local function nectarCondenser(label)
 			local selectedCount = 0
 
@@ -59212,6 +59585,10 @@ end
 
 			if bees >= 15 and cfg.toys.sproutsummoner then
 				toyUse:Do("Sprout Summoner")
+			end
+
+			if cfg.toys.autoblender and state.autoBlender then
+				state.autoBlender:Step()
 			end
 
 			if not (bees ~= 35 or not cfg.toys.nectarcondenser) then
@@ -74494,6 +74871,9 @@ end
 			if state.bluePlaybook and configStore.ready and gameApi.ClientStatCache then
 				pcall(function() state.bluePlaybook:RefreshStatus() end)
 			end
+			if state.autoBlender and configStore.ready and gameApi.ClientStatCache then
+				pcall(function() state.autoBlender:RefreshStatus() end)
+			end
 		end
 	end)
 
@@ -76096,6 +76476,7 @@ which bees and get all 3 targets if
 				local Beesmas = state.beesmas and toys.AddFolder("Beesmas", true)
 				local beesmas = state.beesmas and toys.AddFolder("Gummy Beacon", true)
 				local Miscellaneous = toys.AddFolder("Miscellaneous", true)
+				local autoBlenderFolder = toys.AddFolder("Auto Blender", true)
 				local Boosters = toys.AddFolder("Boosters")
 				local Dispensers = toys.AddFolder("Dispensers")
 				local memoryMatchFolder = toys.AddFolder("Memory Match")
@@ -76121,6 +76502,10 @@ which bees and get all 3 targets if
 					cache = { Materials = {} }
 					toyUse.time = {}
 					inventory.time = {}
+					if state.autoBlender then
+						state.autoBlender.nextAttempt = nil
+						state.autoBlender.lastMissingKey = nil
+					end
 					saveConfig(true)
 				end, 96)
 
@@ -76165,6 +76550,83 @@ which bees and get all 3 targets if
 
 				if not state.beesmas then
 					Miscellaneous.Toggle(true, true)
+				end
+
+				do
+					if type(cfg.toys.blenderitem) ~= "string" or not locations.blender[cfg.toys.blenderitem] then
+						cfg.toys.blenderitem = "BlueExtract"
+					end
+					local initialBlenderAmount = math.max(1, math.floor(tonumber(cfg.toys.blenderamount) or 1))
+					cfg.toys.blenderamount = initialBlenderAmount
+
+					controls["Auto Blender"] = autoBlenderFolder.AddSwitch("Auto Blender", function(enabled)
+						if state.autoBlender then
+							state.autoBlender:OnToggle(enabled)
+						end
+					end, "toys", "autoblender", { Tooltip = "Auto toys also needs to be enabled" })
+
+					autoBlenderFolder.AddDropdown("Blender Item", locations.blender, true, function()
+						if state.autoBlender then
+							state.autoBlender:OnConfigChanged()
+						end
+					end, "toys", "blenderitem", { Width = 250 })
+
+					local updatingBlenderAmount = false
+					local blenderAmountBox = nil
+					blenderAmountBox = autoBlenderFolder.AddTextBox("Craft Amount", function(rawValue)
+						if updatingBlenderAmount then
+							return
+						end
+						local trimmed = string.gsub(tostring(rawValue or ""), "%s+", "")
+						local parsed = tonumber(trimmed)
+						local validInt = (trimmed:match("^%d+$") and parsed and parsed >= 1 and parsed == math.floor(parsed)) and math.min(math.floor(parsed), 99999) or nil
+						if not validInt then
+							local fallback = math.max(1, math.floor(tonumber(cfg.toys.blenderamount) or 1))
+							cfg.toys.blenderamount = fallback
+							updatingBlenderAmount = true
+							if blenderAmountBox then
+								blenderAmountBox.Set(tostring(fallback))
+							end
+							updatingBlenderAmount = false
+							ui.Notify("Auto Blender", "Craft amount must be a positive integer")
+							return
+						end
+						cfg.toys.blenderamount = validInt
+						if tostring(rawValue) ~= tostring(validInt) and blenderAmountBox then
+							updatingBlenderAmount = true
+							blenderAmountBox.Set(tostring(validInt))
+							updatingBlenderAmount = false
+						end
+						saveConfig()
+						if state.autoBlender then
+							state.autoBlender:OnConfigChanged()
+						end
+					end, tostring(initialBlenderAmount), true, { Size = 200 })
+
+					autoBlenderFolder.AddSwitch("Repeat When Done", function()
+						if state.autoBlender then
+							state.autoBlender:OnConfigChanged()
+						end
+					end, "toys", "blenderrepeat")
+
+					autoBlenderFolder.AddSwitch("Use Tickets To Speed Up", function()
+						if state.autoBlender then
+							state.autoBlender:OnConfigChanged()
+						end
+					end, "toys", "blenderusetickets")
+
+					local blenderStatusLabel = autoBlenderFolder.AddLabel("Status: Idle")
+					blenderStatusLabel.TextWrapped = true
+					blenderStatusLabel.Size = UDim2.new(1, 0, 0, 34)
+					if state.autoBlender then
+						state.autoBlender.statusLabel = blenderStatusLabel
+						state.autoBlender:RefreshStatus()
+					end
+					ui.OnLanguageChange(function()
+						if state.autoBlender then
+							state.autoBlender:RefreshStatus()
+						end
+					end)
 				end
 
 				controls["Auto Boosters"] = Boosters.AddSwitch("Auto Boosters", function(n)
