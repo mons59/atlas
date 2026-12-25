@@ -754,6 +754,12 @@ local cfg = {
 		printereggs = false,
 		nectarcondenser = false,
 		nectars = false,
+		autoblender = false,
+		blenderitem = "BlueExtract",
+		blenderamount = 1,
+		blenderrepeat = true,
+		blenderusetickets = false,
+		blenderpending = false,
 		blenderqueue = false,
 		blenderloop = false,
 		blenderlist = "",
@@ -1409,6 +1415,45 @@ end
 
 	Viet69Blender.pretty = function(name)
 		return (string.gsub(tostring(name), "(%l)(%u)", "%1 %2"))
+	end
+
+	-- saveConfig writes cfg directly. Keep the defaults for validating merged presets.
+	do
+		local configStore = { customKeys = { toys = {} } }
+		for _, key in ipairs({ "autoblender", "blenderitem", "blenderamount", "blenderrepeat", "blenderusetickets", "blenderpending" }) do
+			configStore.customKeys.toys[key] = cfg.toys[key]
+		end
+
+		local batch = { retryAt = 0 }
+		Viet69Blender.batch = batch
+
+		batch.amount = function(value)
+			if type(value) == "string" and value:match("^%s*%d+%s*$") then
+				value = tonumber(value)
+			end
+			if type(value) == "number" and value >= 1 and value <= 9007199254740991 and value % 1 == 0 then
+				return value
+			end
+		end
+
+		batch.restore = function()
+			local toys = cfg.toys
+			local defaults = configStore.customKeys.toys
+			local amount = batch.amount(toys.blenderamount)
+			if not amount or not locations.blender[toys.blenderitem] then
+				toys.autoblender = false
+				toys.blenderusetickets = false
+			end
+			toys.blenderamount = amount or defaults.blenderamount
+			if not locations.blender[toys.blenderitem] then
+				toys.blenderitem = defaults.blenderitem
+			end
+			for key, default in pairs(defaults) do
+				if type(toys[key]) ~= type(default) then
+					toys[key] = default
+				end
+			end
+		end
 	end
 
 	Viet69Blender.decode = function(value)
@@ -2333,6 +2378,25 @@ do
 		["Shift Lock Direction"] = "Hướng Shift Lock",
 		["Short Farming Hops"] = "Bước farm ngắn",
 		["Show VIet69 Console"] = "Hiện VIet69 Console",
+		["Enable Auto Blender"] = "Bật máy xay tự động",
+		["Blender recipe"] = "Công thức",
+		["Amount per batch"] = "Số lượng mỗi mẻ",
+		["Repeat after completion"] = "Lặp lại khi chế xong",
+		["Finish with Tickets"] = "Dùng Ticket để hoàn thành nhanh",
+		["Only new batches use Tickets."] = "Chỉ dùng Ticket cho mẻ mới do chế độ này đặt.",
+		["Enter a positive integer."] = "Hãy nhập một số nguyên dương.",
+		["Blender idle"] = "Máy xay đang rảnh",
+		["Blender working"] = "Đang chế",
+		["Batch ready"] = "Đã chế xong",
+		["Missing ingredients"] = "Thiếu nguyên liệu",
+		["Waiting for Auto Toys"] = "Chờ bật Tự động dùng Toys",
+		["Waiting for Auto Farm"] = "Chờ bật Auto Farm",
+		["Blender requires 15 bees"] = "Máy xay cần 15 ong",
+		["Blender queue has priority"] = "Hàng chờ máy xay được ưu tiên",
+		["Blender paused"] = "Máy xay đang tạm dừng",
+		["Blender unavailable"] = "Chưa đọc được trạng thái máy xay",
+		["Order failed, retrying later"] = "Chưa đặt được mẻ, sẽ thử lại",
+		["Blender queue settings"] = "Cài đặt hàng chờ máy xay",
 		["Show Blender Messages"] = "Hiện thông báo Blender",
 		["Show Control Panel"] = "Hiện bảng điều khiển (Control Panel)",
 		["Show Real Potential"] = "Hiện Potential thật",
@@ -6599,6 +6663,7 @@ do
 		planters = ui.AddTab("Planters", "rbxassetid://10747362748", true),
 		toys = ui.AddTab("Toys", "rbxassetid://10747361919", true),
 		rbc = ui.AddTab("RBC", "http://www.roblox.com/asset/?id=113324128574355", true),
+		alt = ui.AddTab("Alt", "rbxassetid://10747373426", false),
 		webhook = ui.AddTab("Webhook", "rbxassetid://10723426722", true),
 		config = ui.AddTab("Config", "rbxassetid://10734950309", true),
 		debug = ui.AddTab("Debug", "rbxassetid://10709782845", true),
@@ -56080,7 +56145,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			end
 		end
 
-		useBlender = function(recipe, count, speedUp, logPrefix, checkOnly)
+		useBlender = function(recipe, count, speedUp, logPrefix, checkOnly, singleBatch)
 			local playerCache = gameApi:Cache()
 			local blenderState = playerCache.BlenderState
 
@@ -56104,6 +56169,13 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 
 				logger.log("Claiming x" .. blenderState.Count, blenderState.Recipe, "from Blender")
 				goTo(workspace.Toys.Blender.Platform.Position, "Blender")
+				if singleBatch then
+					local current = gameApi:Cache().BlenderState
+					if not singleBatch.canClaim() or not current or current.Recipe ~= blenderState.Recipe
+						or current.StartTime ~= blenderState.StartTime or current.Count ~= blenderState.Count then
+						return
+					end
+				end
 				gameApi:Event("BlenderCommand", "StopOrder")
 				gameApi:CacheSet("BlenderState", nil)
 				task.wait(1)
@@ -56114,6 +56186,10 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				return
 			end
 			local recipeInfo = secureCall(gameApi.Blender, recipe)
+			if singleBatch and (not recipeInfo or not recipeInfo.Ingredients) then
+				singleBatch.failed = true
+				return
+			end
 			local requiredIngredients = {}
 			local missingIngredients = {}
 
@@ -56127,6 +56203,15 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				end
 			end
 
+
+			if singleBatch and #missingIngredients > 0 then
+				local names = {}
+				for _, missing in ipairs(missingIngredients) do
+					table.insert(names, Viet69Blender.pretty(missing.Type))
+				end
+				singleBatch.missing = table.concat(names, ", ")
+				return
+			end
 
 			for _, missingIngredient in ipairs(missingIngredients) do
 				if cfg.toys.progblender then
@@ -56144,15 +56229,24 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 
 			logger.log(logPrefix, "Crafting x" .. count, recipe)
 			goTo(workspace.Toys.Blender.Platform.Position, "Blender")
+			if singleBatch and (not singleBatch.active(recipe, count) or gameApi:Cache().BlenderState) then
+				return
+			end
 			local BlenderCommand = gameApi:Event("BlenderCommand", "PlaceOrder", { Recipe = recipe, Count = count })
 
+			if singleBatch and not BlenderCommand then singleBatch.failed = true end
 			if BlenderCommand then
 				local craftTime = recipeInfo.Time * count
 				setTimer("Blender", os.time() + craftTime)
 				gameApi:CacheSet("BlenderState", BlenderCommand)
 
+				if singleBatch then
+					speedUp = singleBatch.accept(BlenderCommand, recipeInfo, recipe, count, speedUp)
+				end
+
 				if not (not speedUp or not inventory:Has({ Ticket = count / recipeInfo.AutoCompletePerTicket })) then
 					gameApi:Event("BlenderCommand", "SpeedUpOrder")
+					if singleBatch then setTimer("Blender", os.time() + 2) end
 				end
 			end
 		end
@@ -56330,6 +56424,95 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			end
 
 			Viet69Blender.nextCheck = os.clock() + 60
+		end
+
+		-- Single-recipe mode shares the Toys loop, timer and useBlender with the queue.
+		do
+			local batch = Viet69Blender.batch
+
+			local function paused()
+				local toys = cfg.toys
+				if not toys.autoblender then return "Blender idle" end
+				if not toys.enabled then return "Waiting for Auto Toys" end
+				if state.stop then return "Blender paused" end
+				if not cfg.autofarm.enabled then return "Waiting for Auto Farm" end
+				if (state.bees or 0) < 15 then return "Blender requires 15 bees" end
+				if toys.blenderqueue and #Viet69Blender.decode(toys.blenderlist) > 0 then
+					return "Blender queue has priority"
+				end
+			end
+
+			batch.canClaim = function()
+				return not paused()
+			end
+
+			batch.active = function(recipe, count)
+				local toys = cfg.toys
+				return not paused() and toys.blenderitem == recipe and toys.blenderamount == count
+			end
+
+			batch.accept = function(order, info, recipe, count, useTickets)
+				local toys = cfg.toys
+				batch.failed, batch.retryAt = false, os.clock() + 2
+				toys.blenderpending = true
+				saveConfig()
+				local rate = info.AutoCompletePerTicket
+				if not useTickets or toys.blenderusetickets ~= true or not batch.active(recipe, count)
+					or type(rate) ~= "number" or not (rate > 0 and rate < math.huge) then
+					return false
+				end
+				local player = gameApi:Cache()
+				local current = player.BlenderState
+				return current and order.StartTime ~= nil and current.Recipe == recipe and current.Count == count
+					and current.StartTime == order.StartTime and ((player.Eggs or {}).Ticket or 0) >= math.ceil(count / rate)
+			end
+
+			batch.step = function()
+				if not batch.switch or paused() or os.clock() < batch.retryAt then return end
+				local toys = cfg.toys
+				local current = gameApi:Cache().BlenderState
+				if not current and toys.blenderpending then
+					toys.blenderpending = false
+					if not toys.blenderrepeat then
+						batch.switch.Set(false)
+						return
+					end
+					saveConfig()
+				end
+
+				local timer = getTimer("Blender")
+				if timer and timer > os.time() then return end
+				batch.retryAt = os.clock() + 3
+				if current then
+					useBlender(nil, nil, nil, nil, true, batch)
+					return
+				end
+
+				local recipe, count = toys.blenderitem, batch.amount(toys.blenderamount)
+				if not locations.blender[recipe] or not count then return end
+				batch.missing, batch.failed = nil, false
+				batch.retryAt = os.clock() + 15
+				useBlender(recipe, count, toys.blenderusetickets == true, "Auto Blender:", false, batch)
+			end
+
+			batch.status = function()
+				local tr = Viet69I18n.tr
+				local player = gameApi:Cache()
+				local order = player.BlenderState
+				if order then
+					local info = secureCall(gameApi.Blender, order.Recipe)
+					local elapsed = player.PlaytimeAtLoad + (player.OfflineProgressTime or 0)
+						+ (workspace:GetServerTimeNow() - player.LoadTime) - order.StartTime
+					local ready = elapsed >= order.Count * info.Time
+					return tr(ready and "Batch ready" or "Blender working") .. " · "
+						.. Viet69Blender.pretty(order.Recipe) .. " ×" .. order.Count
+				end
+				local reason = paused()
+				if reason then return tr(reason) end
+				if batch.missing then return tr("Missing ingredients") .. " · " .. batch.missing end
+				if batch.failed then return tr("Order failed, retrying later") end
+				return tr("Blender idle")
+			end
 		end
 
 		local function nectarCondenser(label)
@@ -57551,6 +57734,13 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 
 				if not blenderOk and blenderErr ~= "return" then
 					logger.warn("Auto Blender:", blenderErr)
+				end
+			end
+
+			if bees >= 15 and cfg.toys.autoblender then
+				local ok, err = pcall(Viet69Blender.batch.step)
+				if not ok and err ~= "return" then
+					logger.warn("Auto Blender:", err)
 				end
 			end
 
@@ -66181,10 +66371,6 @@ do
 		local autofarm = cfg.autofarm
 		local toys = cfg.toys
 
-		if toys.prog and not toys.enabled and controls["Next Item"] then
-			controls["Next Item"].Text = "Next item: ? (turn on the Toys switch)"
-		end
-
 		if (not autofarm.autopopstar or not buffs["Pop Star Aura"] and not buffs["Tidal Surge"]) and (not autofarm.autoscorchingstar or not buffs["Scorching Star Aura"]) and (not autofarm.autogummystar or not buffs["Gummy Star Aura"]) then
 			if not (not autofarm.farmfireflies or not (Lighting.ClockTime >= 19 or not not (Lighting.ClockTime <= 5))) then
 				nightMemoryMatch()
@@ -66198,21 +66384,19 @@ do
 			local intwhitelist = toys.intwhitelist
 
 			if not interrupt and not intwhitelist then
-				if toys.enabled then
-					if toys.prog then
-						remoteData:Handle()
-					end
+				if toys.prog then
+					remoteData:Handle()
+				end
 
-					if toys.wealthclock then
-						toyUse:Do("Wealth Clock")
-					end
+				if toys.enabled and toys.wealthclock then
+					toyUse:Do("Wealth Clock")
 				end
 			else
 				if not (not interrupt and not intwhitelist.Combat) then
 					v128()
 				end
 
-				if not (not toys.enabled or not toys.prog) then
+				if toys.prog then
 					remoteData:Handle()
 				end
 
@@ -67053,6 +67237,8 @@ if not state.config then
 		end
 	end
 end
+
+Viet69Blender.batch.restore()
 
 if isfile("atlascache-" .. localPlayer.Name .. ".json") then
 	local ok, result = pcall(HttpService.JSONDecode, HttpService, readfile("atlascache-" .. localPlayer.Name .. ".json"))
@@ -68889,7 +69075,7 @@ which bees and get all 3 targets if
 				end, "toys", "hiddenstickers", { Tween = true })
 			end
 
-			local Progression = toys.AddFolder("Progression")
+			local Progression = controls.alt.AddFolder("Progression")
 			Progression.AddLabel("Default route is blue.")
 			controls["Next Item"] = Progression.AddLabel("Next item: ?")
 			controls["Hive Slot"] = Progression.AddLabel("Next hive slot: 0?")
@@ -68929,8 +69115,69 @@ which bees and get all 3 targets if
 				saveConfig()
 			end, 90)
 
+			controls.alt.AddFolder("Tự động")
+
 			do
 				local blenderFolder = toys.AddFolder("Auto Blender")
+				do
+					local batch = Viet69Blender.batch
+					local choices, byName = {}, {}
+					for recipe, enabled in pairs(locations.blender) do
+						if enabled then
+							local name = Viet69Blender.pretty(recipe)
+							table.insert(choices, name)
+							byName[name] = recipe
+						end
+					end
+					table.sort(choices)
+
+					local function changed()
+						batch.missing, batch.failed, batch.retryAt = nil, false, 0
+					end
+
+					batch.switch = blenderFolder.AddSwitch("Enable Auto Blender", changed, "toys", "autoblender")
+					local picker = blenderFolder.AddDropdown("Blender recipe", choices, nil, function(value)
+						if byName[value] and cfg.toys.blenderitem ~= byName[value] then
+							cfg.toys.blenderitem = byName[value]
+							changed()
+							saveConfig()
+						end
+					end, nil, nil, { Width = 250 })
+					picker.SetValue(Viet69Blender.pretty(cfg.toys.blenderitem))
+
+					blenderFolder.AddLabel("Amount per batch")
+					local amountBox
+					amountBox = blenderFolder.AddTextBox("Amount per batch", function(value)
+						local amount = batch.amount(value)
+						if not amount then
+							amountBox.Set(string.format("%.0f", cfg.toys.blenderamount))
+							ui.Notify("Auto Blender", Viet69I18n.tr("Enter a positive integer."))
+						elseif cfg.toys.blenderamount ~= amount then
+							cfg.toys.blenderamount = amount
+							changed()
+							saveConfig()
+						end
+					end, string.format("%.0f", cfg.toys.blenderamount), true, { Size = 250 })
+
+					blenderFolder.AddSwitch("Repeat after completion", nil, "toys", "blenderrepeat")
+					blenderFolder.AddSwitch("Finish with Tickets", nil, "toys", "blenderusetickets", {
+						Tooltip = "Only new batches use Tickets.",
+					})
+
+					local status = blenderFolder.AddLabel("Blender idle")
+					status.TextWrapped = true
+					status.Size = UDim2.new(1, -10, 0, 48)
+					threads:Add("BlenderStatus", function()
+						while status.Parent do
+							local ok, text = pcall(batch.status)
+							status.Text = ok and text or Viet69I18n.tr("Blender unavailable")
+							task.wait(2)
+						end
+					end)
+					blenderFolder.AddHorizontalAlignment(4)
+					blenderFolder.AddLabel("Blender queue settings")
+				end
+
 				local recipeNames = {}
 				local recipeByName = {}
 
