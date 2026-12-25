@@ -754,6 +754,10 @@ local cfg = {
 		printereggs = false,
 		nectarcondenser = false,
 		nectars = false,
+		altwealthclock = false,
+		altglue = false,
+		altvic = false,
+		altstingertarget = 200,
 		progalt = false,
 		blenderalt = false,
 		autoblender = false,
@@ -1422,7 +1426,7 @@ end
 	-- saveConfig writes cfg directly. Keep the defaults for validating merged presets.
 	do
 		local configStore = { customKeys = { toys = {} } }
-		for _, key in ipairs({ "autoblender", "blenderitem", "blenderamount", "blenderrepeat", "blenderusetickets", "blenderpending", "progalt", "blenderalt" }) do
+		for _, key in ipairs({ "autoblender", "blenderitem", "blenderamount", "blenderrepeat", "blenderusetickets", "blenderpending", "progalt", "blenderalt", "altwealthclock", "altglue", "altvic", "altstingertarget" }) do
 			configStore.customKeys.toys[key] = cfg.toys[key]
 		end
 
@@ -1441,6 +1445,9 @@ end
 		batch.restore = function()
 			local toys = cfg.toys
 			local defaults = configStore.customKeys.toys
+			local goal = batch.amount(toys.altstingertarget)
+			if not goal then toys.altvic = false end
+			toys.altstingertarget = goal or defaults.altstingertarget
 			local amount = batch.amount(toys.blenderamount)
 			if not amount or not locations.blender[toys.blenderitem] then
 				toys.autoblender = false
@@ -1612,6 +1619,8 @@ do
 		["Auto Gifted Basic is still running"] = "Tự động Gifted Basic vẫn đang chạy",
 		["Auto Gingerbread House"] = "Tự động nhận Gingerbread House",
 		["Auto Glitter"] = "Tự động dùng Glitter",
+		["Requires 5 bees and 5 discovered bee types. Waits for the clock to be ready."] = "Cần 5 ong và đã khám phá 5 loại ong. Chờ đồng hồ sẵn sàng mới nhận.",
+		["Requires 20 bees and Goo Hotshot. Uses one Gumdrop to enter the lair, then respawns after collecting Glue."] = "Cần 20 ong và huy hiệu Goo Hotshot. Dùng 1 Gumdrop để vào hang, rồi hồi sinh sau khi nhận Glue.",
 		["Auto Glue Dispenser"] = "Tự động nhận Glue Dispenser",
 		["Auto Guiding Star"] = "Tự động Guiding Star",
 		["Auto Gummy Beacon"] = "Tự động Gummy Beacon",
@@ -1700,6 +1709,14 @@ do
 		["Auto Toys"] = "Tự động dùng Toys",
 		["Auto Treat Dispenser"] = "Tự động nhận Treat Dispenser",
 		["Auto Use Materials"] = "Tự động dùng Materials",
+		["Auto Vic"] = "Tự đánh Vic",
+		["Stinger target"] = "Số Stinger cần có",
+		["Auto Vic off"] = "Đã tắt tự đánh Vic",
+		["Waiting for Stinger count"] = "Đang chờ số Stinger trong kho",
+		["Target reached"] = "Đã đủ, dừng đánh Vic",
+		["Enable Autofarm"] = "Cần bật Autofarm",
+		["%.0f more needed"] = "Còn thiếu %.0f",
+		["Uses Autofarm and Combat level filters. Replaces continuous Vicious hunting and turns off at the Stinger target."] = "Cần bật Autofarm. Dùng bộ lọc cấp trong Combat, thay cho chế độ đánh Vic liên tục và tự tắt khi đủ Stinger.",
 		["Auto Vicious Bee"] = "Tự động Vicious Bee",
 		["Auto Wealth Clock"] = "Tự động nhận Wealth Clock",
 		["Auto Wind Shrine"] = "Tự động hiến Wind Shrine",
@@ -7449,7 +7466,7 @@ do
 						P:Disconnect()
 					end
 				end
-			elseif n.Size.X == 10 and cfg.combat.killvicious then
+			elseif n.Size.X == 10 and (cfg.combat.killvicious or cfg.toys.altvic) then
 				tracked.avoid[n] = 8
 			end
 		elseif L == "AreaRing" and cfg.autofarm.farmmarks then
@@ -9270,7 +9287,7 @@ do
 		task.wait(0.2)
 	end
 
-	handlers["Glue Dispenser"] = function(target)
+	handlers["Glue Dispenser"] = function(target, altReady)
 		if distanceTo(target) > 500 then
 			goTo(workspace.Toys["Gummy Bee Claimer"].Platform.Position + Vector3.new(-2, 0, 8), "Gummy Bee Claimer")
 
@@ -9281,6 +9298,7 @@ do
 			waitForLanding()
 			disableJumpRequests()
 			task.wait(1)
+			if altReady and not altReady() then error("return", 0) end
 			inventory:Use("Gumdrops")
 			local now = os.clock()
 
@@ -56861,7 +56879,65 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			["earn 2 goo badges to use the glue dispenser"] = "Auto Glue Dispenser",
 		}
 
+		-- Alt and Toys share the same claim path, including its cooldown and failure timers.
+		do
+			local keys = { ["Wealth Clock"] = "altwealthclock", ["Glue Dispenser"] = "altglue" }
+			local nextCheck = {}
+
+			toyUse.altGuard = function(name)
+				local key = keys[name]
+				if not key or cfg.toys[key] ~= true then return nil end
+				local now = os.clock()
+				if now < (nextCheck[name] or 0) then return false end
+				nextCheck[name] = now + 5
+
+				local last = toyUse.time[name]
+				if last and now - last < 300 then return false end
+				local glue = name == "Glue Dispenser"
+				local minimum = glue and 20 or 5
+				local function ready()
+					if state.stop or not cfg.autofarm.enabled or cfg.toys[key] ~= true then return false end
+					local untilTime = getTimer(name)
+					if untilTime and os.time() < untilTime then return false end
+
+					-- Gate state can change after a bee is added without rejoining.
+					local gates = workspace:FindFirstChild("Gates")
+					local gate = gates and gates:FindFirstChild(minimum .. " Bee Gate")
+					local door = gate and gate:FindFirstChild("Door")
+					if door then
+						if door.CanCollide then return false end
+					elseif (state.bees or 0) < minimum then
+						return false
+					end
+
+					local toys = workspace:FindFirstChild("Toys")
+					local obj = toys and toys:FindFirstChild(name)
+					local pad = obj and obj:FindFirstChild("Platform")
+					if not pad then return false end
+					if glue then
+						local player = gameApi:Cache()
+						local tier = player and player.Badges and player.Badges.Goo
+						if (tonumber(tier) or 0) < 2 then return false end
+						if distanceTo(pad.Position) > 500 and ((player.Eggs or {}).Gumdrops or 0) < 1 then
+							return false
+						end
+					end
+
+					-- ButtonText checks discovered types, badges and the live cooldown.
+					local text, color = secureCall(gameApi.ToysText, localPlayer, obj)
+					if type(text) ~= "string" or text == "" or color == "Red" then return false end
+					return not findMatch(toyUse.messages, text:lower(), true)
+				end
+
+				if not ready() then return false end
+				nextCheck[name] = now + 30
+				return ready
+			end
+		end
+
 		toyUse.Do = function(toySelf, name, v141)
+			local altReady = toySelf.altGuard(name)
+			if altReady == false then return end
 			local toyObject, position2, toyText, toyColor, text2, matchedKey, timeText, timeDigits, hours, minutes, strippedText, colonCount, seconds, now, ok2, ok3, activateButton, text, v155, v156, v157, v158, v159, v160, v161, v162, v163, now2, v164, now3, options, now4, v166, v167, v168, minigameLayer, now5, GuiGrid, v169, now6, now7, ok4, result, now8, ok5, result2
 
 			if name == "Ant Pass Dispenser" or name == "Robo Pass Dispenser" then
@@ -57362,6 +57438,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 							end
 							matchedKey = findMatch(toySelf.messages, text2, true)
 							if matchedKey then
+								if altReady then return end
 								controls[toySelf.messages[matchedKey]].Set(false)
 								return
 							end
@@ -57420,8 +57497,8 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 					if name == "Glue Dispenser" then
 						ok3 = nil
 
-						for i = 1, 4 do
-							ok3 = ok3 or pcall(handlers["Glue Dispenser"], position2)
+						for i = 1, (altReady and 1 or 4) do
+							ok3 = ok3 or pcall(handlers["Glue Dispenser"], position2, altReady)
 						end
 
 						if not ok3 then
@@ -57447,9 +57524,11 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						goTo(position2 + Vector3.new(0, 10, 0))
 					end
 
+					if altReady and not altReady() then return end
 					if not input:pressActivateButton() then
 						logger.warn("Failed to activate", name)
 						toySelf.time[name] = os.clock()
+						if altReady then return end
 					else
 						activateButton = gameGui.ActivateButton
 
@@ -57498,6 +57577,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 							v155 = findMatch(toySelf.messages, text, true)
 
 							if v155 then
+								if altReady then return end
 								controls[toySelf.messages[v155]].Set(false)
 								setTimer(name, nil)
 								return
@@ -57549,6 +57629,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 								end
 							end
 
+							if altReady and not altReady() then return end
 							secureCall(gameApi.Toys, localPlayer, toyObject)
 							now3 = os.clock()
 
@@ -60697,6 +60778,44 @@ do
 	local v127, v128, v129
 
 	do
+		-- Alt shares the normal Vicious fight. Only the inventory goal is different.
+		local vic = { nextCheck = 0, below = false, revision = 0 }
+		toyUse.altVic = vic
+
+		function vic.ready(force)
+			local toys = cfg.toys
+			if not toys.altvic then return cfg.combat.killvicious end
+			if not vic.status then return false end
+			if not force and os.clock() < vic.nextCheck then return vic.below end
+
+			-- Refresh before each fight, but don't query the cache on every Heartbeat.
+			vic.revision = vic.revision + 1
+			local revision = vic.revision
+			vic.nextCheck, vic.below = os.clock() + 0.25, false
+			local ok, eggs = pcall(gameApi.Cache, gameApi, "Eggs")
+			if revision ~= vic.revision or not toys.altvic then return vic.below end
+
+			local count = ok and type(eggs) == "table" and (eggs.Stinger == nil and 0 or tonumber(eggs.Stinger))
+			local goal = toys.altstingertarget
+			local tr = Viet69I18n.tr
+			if not count or count < 0 or count % 1 ~= 0 then
+				vic.status.Text = tr("Waiting for Stinger count")
+				return false
+			end
+
+			local progress = string.format("Stinger %.0f/%.0f", count, goal)
+			if count >= goal then
+				vic.switch.Set(false)
+				vic.status.Text = progress .. " · " .. tr("Target reached")
+				return false
+			end
+
+			vic.below = true
+			local hint = not cfg.autofarm.enabled and tr("Enable Autofarm") or string.format(tr("%.0f more needed"), goal - count)
+			vic.status.Text = progress .. " · " .. hint
+			return true
+		end
+
 		local function v130(v131, v132, v133)
 			if v132 then
 				for k in pairs(tracked.clouds) do
@@ -61374,7 +61493,7 @@ do
 				killMondo()
 			end
 
-			if combat.killvicious then
+			if combat.killvicious or cfg.toys.altvic then
 				for _, v131 in ipairs({ "vicious", "giftedvicious" }) do
 					if v131 == "giftedvicious" or not cfg.combat.giftedvicious then
 						for k in pairs(tracked[v131]) do
@@ -61383,6 +61502,7 @@ do
 							if not HumanoidRootPart or not v132 or not (not not (cfg.combat.viciousmin <= v132) and not not (v132 <= cfg.combat.viciousmax)) then
 								continue
 							end
+							if not vic.ready(true) then break end
 							local WaitingThorn = workspace.Particles.WTs:FindFirstChild("WaitingThorn")
 							local field = getFieldAt(HumanoidRootPart.Position)
 
@@ -61403,15 +61523,17 @@ do
 							end
 
 							while k.Parent do
-								if not RunService.Heartbeat:Wait() then
+								if not RunService.Heartbeat:Wait() or not vic.ready() then
 									break
 								end
 								goToField()
 
+								if not vic.ready() then break end
 								if not (not WaitingThorn or not WaitingThorn.Parent) then
 									walkTo(WaitingThorn.Position + Vector3.new(0, 0, 5), true, 6)
 								end
 
+								if not vic.ready() then break end
 								if field.Name ~= "Mountain Top Field" or not tracked.mondo then
 									farmStep({
 										avoid = tracked.avoid,
@@ -61435,12 +61557,15 @@ do
 								end
 							end
 
-							local stats = discord.stats
-							stats["Total Vicious Kills"] = stats["Total Vicious Kills"] + 1
+							if not k.Parent then
+								local stats = discord.stats
+								stats["Total Vicious Kills"] = stats["Total Vicious Kills"] + 1
+							end
 
 							if WaitingThorn then
 								tracked.avoid[WaitingThorn] = nil
 							end
+							if cfg.toys.altvic then vic.ready(true) end
 						end
 					end
 				end
@@ -66656,6 +66781,9 @@ do
 		local autofarm = cfg.autofarm
 		local toys = cfg.toys
 
+		if toys.altwealthclock then toyUse:Do("Wealth Clock") end
+		if toys.altglue then toyUse:Do("Glue Dispenser") end
+
 		if (not autofarm.autopopstar or not buffs["Pop Star Aura"] and not buffs["Tidal Surge"]) and (not autofarm.autoscorchingstar or not buffs["Scorching Star Aura"]) and (not autofarm.autogummystar or not buffs["Gummy Star Aura"]) then
 			if not (not autofarm.farmfireflies or not (Lighting.ClockTime >= 19 or not not (Lighting.ClockTime <= 5))) then
 				nightMemoryMatch()
@@ -67445,6 +67573,7 @@ do
 
 	threads:Add("Stats", function()
 		while task.wait(1) do
+			if cfg.toys.altvic then pcall(toyUse.altVic.ready) end
 			local n = os.clock() - state.start
 			local P = localPlayer.CoreStats.Honey.Value - state.honeyatstart
 			local H = P / n * 3600
@@ -68495,7 +68624,9 @@ which bees and get all 3 targets if
 				Monsters.AddSwitch("Auto Kill Mantis", nil, "combat", "killMantis")
 				Monsters.AddSwitch("Auto Kill Scorpion", nil, "combat", "killScorpion")
 				Monsters.AddSwitch("Auto Kill Werewolf", nil, "combat", "killWerewolf")
-				viciousFolder.AddSwitch("Auto Kill Vicious Bee", nil, "combat", "killvicious")
+				toyUse.altVic.manual = viciousFolder.AddSwitch("Auto Kill Vicious Bee", function(on)
+					if on and cfg.toys.altvic and toyUse.altVic.switch then toyUse.altVic.switch.Set(false) end
+				end, "combat", "killvicious")
 				viciousFolder.AddSwitch("Gifted Vicious Only", nil, "combat", "giftedvicious")
 				viciousFolder.AddSlider("Min Level", nil, 1, 12, "combat", "viciousmin", { Left = true })
 				viciousFolder.AddSlider("Max Level", nil, 1, 12, "combat", "viciousmax", { Left = true })
@@ -69409,7 +69540,51 @@ which bees and get all 3 targets if
 				saveConfig()
 			end, 90)
 
-			controls.alt.AddFolder("Tự động")
+			do
+				local automatic = controls.alt.AddFolder("Tự động")
+				automatic.AddSwitch("Auto Wealth Clock", nil, "toys", "altwealthclock", {
+					Tooltip = "Requires 5 bees and 5 discovered bee types. Waits for the clock to be ready.",
+				})
+				automatic.AddSwitch("Auto Glue Dispenser", nil, "toys", "altglue", {
+					Tooltip = "Requires 20 bees and Goo Hotshot. Uses one Gumdrop to enter the lair, then respawns after collecting Glue.",
+				})
+
+				local vic = toyUse.altVic
+				automatic.AddLabel("Stinger target")
+				local targetBox
+				targetBox = automatic.AddTextBox("Stinger target", function(value)
+					local target = Viet69Blender.batch.amount(value)
+					if not target then
+						targetBox.Set(string.format("%.0f", cfg.toys.altstingertarget))
+						ui.Notify("Auto Vic", Viet69I18n.tr("Enter a positive integer."))
+					elseif target ~= cfg.toys.altstingertarget then
+						cfg.toys.altstingertarget = target
+						saveConfig()
+						if cfg.toys.altvic then
+							vic.ready(true)
+						else
+							vic.status.Text = Viet69I18n.tr("Auto Vic off")
+						end
+					end
+				end, string.format("%.0f", cfg.toys.altstingertarget), true, { Size = 250 })
+
+				vic.switch = automatic.AddSwitch("Auto Vic", function(on)
+					if on and cfg.combat.killvicious then vic.manual.Set(false) end
+					if not vic.status then return end
+					if on then
+						vic.ready(true)
+					else
+						vic.below = false
+						vic.status.Text = Viet69I18n.tr("Auto Vic off")
+					end
+				end, "toys", "altvic", {
+					Tooltip = "Uses Autofarm and Combat level filters. Replaces continuous Vicious hunting and turns off at the Stinger target.",
+				})
+				vic.status = automatic.AddLabel("Auto Vic off")
+				vic.status.TextWrapped = true
+				vic.status.Size = UDim2.new(1, -10, 0, 36)
+				if cfg.toys.altvic then vic.ready(true) end
+			end
 
 			do
 				local blenderFolder = toys.AddFolder("Auto Blender")
