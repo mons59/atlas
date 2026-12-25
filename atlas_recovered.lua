@@ -754,6 +754,8 @@ local cfg = {
 		printereggs = false,
 		nectarcondenser = false,
 		nectars = false,
+		progalt = false,
+		blenderalt = false,
 		autoblender = false,
 		blenderitem = "BlueExtract",
 		blenderamount = 1,
@@ -1420,7 +1422,7 @@ end
 	-- saveConfig writes cfg directly. Keep the defaults for validating merged presets.
 	do
 		local configStore = { customKeys = { toys = {} } }
-		for _, key in ipairs({ "autoblender", "blenderitem", "blenderamount", "blenderrepeat", "blenderusetickets", "blenderpending" }) do
+		for _, key in ipairs({ "autoblender", "blenderitem", "blenderamount", "blenderrepeat", "blenderusetickets", "blenderpending", "progalt", "blenderalt" }) do
 			configStore.customKeys.toys[key] = cfg.toys[key]
 		end
 
@@ -2379,6 +2381,14 @@ do
 		["Short Farming Hops"] = "Bước farm ngắn",
 		["Show VIet69 Console"] = "Hiện VIet69 Console",
 		["Enable Auto Blender"] = "Bật máy xay tự động",
+		["Viet69Alt · Gather ingredients"] = "Viet69Alt · Tự kiếm nguyên liệu",
+		["Still needed"] = "thiếu",
+		["Waiting for task"] = "Đang chờ tác vụ",
+		["Inventory unavailable"] = "Chưa đọc được kho",
+		["Invalid recipe"] = "Không đọc được công thức",
+		["Blender locked"] = "Chưa mở máy xay",
+		["Field unavailable"] = "Chưa thể đến bãi",
+		["No gathering field"] = "Chưa có bãi cho",
 		["Blender recipe"] = "Công thức",
 		["Amount per batch"] = "Số lượng mỗi mẻ",
 		["Repeat after completion"] = "Lặp lại khi chế xong",
@@ -56251,6 +56261,267 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 			end
 		end
 
+		-- Viet69Alt uses the existing farm loop and the one shared Blender.
+		do
+			local Viet69Alt = { tasks = {}, labels = {} }
+			Viet69Blender.alt = Viet69Alt
+			local pretty = Viet69Blender.pretty
+			local fields = {
+				SunflowerSeed = "Sunflower Field", Pineapple = "Pineapple Patch",
+				Strawberry = "Strawberry Field", Blueberry = "Blue Flower Field",
+				Coconut = "Coconut Field", RoyalJelly = "Clover Field", MagicBean = "Clover Field",
+				Bitterberry = "Mushroom Field", Neonberry = "Blue Flower Field",
+			}
+
+			local function active(job)
+				local t = cfg.toys
+				if state.stop or not cfg.autofarm.enabled then return false end
+				if job.source == "progress" then
+					return t.progalt and t.prog and t.route == job.route
+				end
+				if not t.blenderalt or not t.enabled or (state.bees or 0) < 15 then return false end
+				if job.queue then return t.blenderqueue and t.blenderlist == job.queue end
+				return t.autoblender and t.blenderitem == job.item and t.blenderamount == job.count
+					and not (t.blenderqueue and #Viet69Blender.decode(t.blenderlist) > 0)
+			end
+
+			local function unlocked(field)
+				if not field or not availableFields[field] then return false end
+				if field == "Coconut Field" then
+					return monsterSpawners.CoconutCrab and mobCooldown(monsterSpawners.CoconutCrab)
+				end
+				return true
+			end
+
+			-- Reserve every stock unit once, including shared inputs and materials
+			-- required directly by the shop. An explicit Blender order is new output.
+			local function plan(job, player)
+				local stock, reserved, stack, raw, seen = player.Eggs, {}, {}, {}, {}
+				local craft, problem
+				if not stock then return { problem = "Inventory unavailable" } end
+				local function visit(part, factor, makeNew)
+					if part.Category == "Honey" then return end
+					local name, qty = part.Type, (part.Amount or 1) * factor
+					if qty <= 0 then return end
+					if not name or not Viet69Blender.batch.amount(qty) then
+						problem = "Invalid recipe"
+						return
+					end
+					if not makeNew then
+						local held = stock[name] or 0
+						local used = reserved[name] or 0
+						reserved[name] = used + qty
+						qty = qty - math.min(qty, math.max(0, held - used))
+						if qty == 0 then return end
+					end
+					if not locations.blender[name] then
+						if not seen[name] then
+							seen[name] = part
+							table.insert(raw, name)
+						end
+						return
+					end
+					if stack[name] then
+						problem = "Invalid recipe"
+						return
+					end
+					local info = secureCall(gameApi.Blender, name)
+					if not info or not info.Ingredients or not info.Ingredients[1] then
+						problem = "Invalid recipe"
+						return
+					end
+					stack[name] = true
+					for _, ingredient in ipairs(info.Ingredients) do
+						visit(ingredient, qty, false)
+					end
+					stack[name] = nil
+					if not makeNew and not craft then craft = { item = name, count = qty } end
+				end
+
+				if job.source == "progress" then
+					for _, cost in ipairs(job.costs) do visit(cost, 1, false) end
+				else
+					visit({ Type = job.item, Amount = job.count }, 1, true)
+				end
+				if problem then return { problem = problem } end
+
+				local target, blocked
+				for _, name in ipairs(raw) do
+					local have, need = stock[name] or 0, reserved[name]
+					local part = { Type = name, Category = seen[name].Category, Amount = need }
+					if not secureCall(gameApi.ItemPackages.PlayerHas, part, player) then
+						local field = fields[name]
+						local rank = (name == "RoyalJelly" or name == "MagicBean") and 2 or 1
+						local item = { name = name, have = have, need = need, field = field, rank = rank }
+						if unlocked(field) then
+							if not target or rank < target.rank then target = item end
+						elseif not blocked then
+							item.problem = field and "Field unavailable" or "No gathering field"
+							blocked = item
+						end
+					end
+				end
+				return target or blocked or craft or {}
+			end
+
+			local function reset(source)
+				Viet69Alt.tasks[source] = nil
+				if source == "blender" then
+					Viet69Blender.batch.retryAt = 0
+					Viet69Blender.nextCheck = 0
+				end
+			end
+			Viet69Alt.reset = reset
+
+			local function pending(source)
+				local job = Viet69Alt.tasks[source]
+				if job and (not active(job) or os.clock() >= job.expires) then
+					Viet69Alt.tasks[source] = nil
+					return nil
+				end
+				return job
+			end
+
+			local function prepare(job, player)
+				local source = job.source
+				if not active(job) then return true end
+				local priority = source == "blender" and pending("progress")
+				if priority and priority.field then
+					Viet69Alt.tasks.blender = nil
+					return true
+				end
+
+				local step = plan(job, player)
+				job.expires = os.clock() + 12
+				job.step = step
+				Viet69Alt.tasks[source] = job
+				if step.problem then return true end
+				if step.field then
+					job.field = step.field
+					return true
+				end
+				-- The original batch / queue code places the final order.
+				if not step.item then
+					Viet69Alt.tasks[source] = nil
+					return false
+				end
+				if not job.canCraft then
+					step.problem = "Blender locked"
+					return true
+				end
+
+				-- Intermediate orders never mark the final batch as done or spend its Tickets.
+				local guard = {}
+				guard.canClaim = function() return active(job) end
+				guard.active = function(item, count)
+					if not active(job) or Viet69Alt.tasks[source] ~= job then return false end
+					local latest = plan(job, gameApi:Cache())
+					return latest.item == item and latest.count == count
+				end
+				guard.accept = function(order, info, item, count, speedUp)
+					Viet69Alt.tasks[source] = nil
+					return speedUp and active(job) and order.Recipe == item and order.Count == count
+						and info.AutoCompletePerTicket and info.AutoCompletePerTicket > 0
+				end
+				local tickets = source == "progress" and job.tickets and job.direct[step.item] == true
+				job.expires = os.clock() + 60
+				useBlender(step.item, step.count, tickets, "Viet69Alt", false, guard)
+				if guard.failed then
+					step.problem = "Order failed, retrying later"
+					if source == "blender" then
+						if job.queue then Viet69Blender.nextCheck = os.clock() + 15
+						else Viet69Blender.batch.retryAt = os.clock() + 15 end
+					end
+				end
+				return true
+			end
+
+			Viet69Alt.progress = function(queue, player, canCraft)
+				local t, first = cfg.toys, queue[1]
+				if not first then reset("progress") return end
+				local timer = getTimer("Blender")
+				if player.BlenderState or (timer and timer > os.time()) then
+					reset("progress")
+					if canCraft and player.BlenderState and not Viet69Blender.sped and (not timer or timer <= os.time()) then
+						local owner = { source = "progress", route = t.route }
+						useBlender(nil, nil, nil, nil, true, { canClaim = function() return active(owner) end })
+					end
+					return
+				end
+				local costs, direct = first.materials or { first.Cost }, {}
+				for _, cost in ipairs(costs) do
+					if cost.Type then direct[cost.Type] = true end
+				end
+				prepare({
+					source = "progress", item = first.Item, route = t.route, costs = costs,
+					canCraft = canCraft, tickets = first.Tickets == true, direct = direct,
+				}, player)
+			end
+
+			Viet69Alt.blender = function(recipe, count, queue, player)
+				return prepare({
+					source = "blender", item = recipe, count = count, queue = queue, canCraft = true,
+				}, player)
+			end
+
+			Viet69Alt.field = function()
+				local a, b = pending("progress"), pending("blender")
+				local job = a and a.field and a or b
+				if not job or not job.field or not availableFields[job.field] then return end
+				local player = gameApi:Cache()
+				if not player or not player.Eggs or player.BlenderState then return end
+				-- Recheck on the next scheduler pass before travelling to an unrelated field.
+				if (player.Eggs[job.step.name] or 0) >= job.step.need then
+					if job.source == "progress" then
+						if remoteData then remoteData.time = nil end
+					elseif job.queue then
+						Viet69Blender.nextCheck = 0
+					else
+						Viet69Blender.batch.retryAt = 0
+					end
+				end
+				return job.field
+			end
+
+			Viet69Alt.bind = function(folder, source, key)
+				local label
+				folder.AddSwitch("Viet69Alt · Gather ingredients", function(on)
+					reset(source)
+					if label then
+						label.Visible = on == true
+						folder.Refresh()
+					end
+				end, "toys", key)
+				label = folder.AddLabel("")
+				label.TextWrapped = true
+				label.Size = UDim2.new(1, -10, 0, 48)
+				Viet69Alt.labels[source] = { label = label, key = key }
+				label.Visible = cfg.toys[key] == true
+			end
+
+			Viet69Alt.render = function()
+				local tr = Viet69I18n.tr
+				for source, view in pairs(Viet69Alt.labels) do
+					if cfg.toys[view.key] then
+						local job = pending(source)
+						local step = job and job.step
+						local text = tr("Waiting for task")
+						if step then
+							local extra = step.name and (pretty(step.name) .. " " .. step.have .. "/" .. step.need) or ""
+							if step.problem then
+								text = tr(step.problem) .. " " .. extra .. (step.field and ("\n" .. step.field) or "")
+							elseif step.field then
+								text = extra .. " (" .. tr("Still needed") .. " " .. (step.need - step.have) .. ")\n" .. step.field
+							elseif step.item then
+								text = tr("Blender working") .. " · " .. pretty(step.item) .. " ×" .. step.count
+							end
+						end
+						view.label.Text = text
+					end
+				end
+			end
+		end
+
 		Viet69Blender.maxCraft = function(recipeInfo, wanted, playerCache)
 			local function canMake(n)
 				for _, ingredient in ipairs(recipeInfo.Ingredients) do
@@ -56346,6 +56617,11 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 
 				if remaining > 0 then
 					allDone = false
+					local altQueue = cfg.toys.blenderalt and cfg.toys.blenderlist
+					if altQueue then
+						Viet69Blender.nextCheck = os.clock() + 2
+						if Viet69Blender.alt.blender(entry.item, remaining, altQueue, playerCache) then return end
+					end
 					local recipeInfo = secureCall(gameApi.Blender, entry.item)
 
 					if recipeInfo then
@@ -56354,6 +56630,8 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 						if count > 0 then
 							logger.log("Auto Blender:", "Crafting x" .. count, entry.item, "(" .. index .. "/" .. #list .. ")")
 							goTo(workspace.Toys.Blender.Platform.Position, "Blender")
+							if altQueue and (not cfg.toys.blenderalt or not cfg.toys.enabled or not cfg.toys.blenderqueue
+								or cfg.toys.blenderlist ~= altQueue or gameApi:Cache().BlenderState) then return end
 							local order = gameApi:Event("BlenderCommand", "PlaceOrder", { Recipe = entry.item, Count = count })
 
 							if not order then
@@ -56491,6 +56769,7 @@ Content-Disposition: form-data; name="file[0]"; filename="image.png"
 				local recipe, count = toys.blenderitem, batch.amount(toys.blenderamount)
 				if not locations.blender[recipe] or not count then return end
 				batch.missing, batch.failed = nil, false
+				if toys.blenderalt and Viet69Blender.alt.blender(recipe, count, nil, gameApi:Cache()) then return end
 				batch.retryAt = os.clock() + 15
 				useBlender(recipe, count, toys.blenderusetickets == true, "Auto Blender:", false, batch)
 			end
@@ -66025,6 +66304,7 @@ do
 
 											if not (itemCategory == "Sprinkler" or not routeItem.Craft) then
 												table.insert(blenderQueue, { Cost = costPart, Item = nextItem, Tickets = routeItem.BlenderTickets })
+												if cfg.toys.progalt then blenderQueue[#blenderQueue].materials = costList end
 											end
 										end
 									else
@@ -66279,6 +66559,11 @@ do
 				if not amuletOk and amuletErr ~= "return" then
 					logger.warn("Star Amulet upgrade:", amuletErr)
 				end
+			end
+
+			if cfg.toys.progalt then
+				Viet69Blender.alt.progress(blenderQueue, gameApi:Cache(), badgeGateOpen)
+				return
 			end
 
 			if not badgeGateOpen then
@@ -66715,6 +67000,14 @@ do
 					end
 				else
 					state.combofield = nil
+				end
+			end
+
+			if toys.progalt or toys.blenderalt then
+				local materialField = Viet69Blender.alt.field()
+				if materialField then
+					setField(materialField)
+					options = { loot = not autofarm.farmleaves }
 				end
 			end
 
@@ -69080,6 +69373,7 @@ which bees and get all 3 targets if
 			controls["Next Item"] = Progression.AddLabel("Next item: ?")
 			controls["Hive Slot"] = Progression.AddLabel("Next hive slot: 0?")
 			controls["Auto Progression"] = Progression.AddSwitch("Auto Progression", nil, "toys", "prog")
+			Viet69Blender.alt.bind(Progression, "progress", "progalt")
 			Progression.AddSwitch("Show Blender Messages", nil, "toys", "progblender")
 			controls["Star Amulet Status"] = Progression.AddLabel("Star amulet: ?")
 			Progression.AddSwitch("Upgrade Star Amulet", nil, "toys", "progamulet", { Tooltip = "Generates and equips a Star Amulet each time\na higher generator tier unlocks" })
@@ -69136,6 +69430,7 @@ which bees and get all 3 targets if
 					end
 
 					batch.switch = blenderFolder.AddSwitch("Enable Auto Blender", changed, "toys", "autoblender")
+					Viet69Blender.alt.bind(blenderFolder, "blender", "blenderalt")
 					local picker = blenderFolder.AddDropdown("Blender recipe", choices, nil, function(value)
 						if byName[value] and cfg.toys.blenderitem ~= byName[value] then
 							cfg.toys.blenderitem = byName[value]
@@ -69171,6 +69466,9 @@ which bees and get all 3 targets if
 						while status.Parent do
 							local ok, text = pcall(batch.status)
 							status.Text = ok and text or Viet69I18n.tr("Blender unavailable")
+							if cfg.toys.progalt or cfg.toys.blenderalt then
+								pcall(Viet69Blender.alt.render)
+							end
 							task.wait(2)
 						end
 					end)
@@ -69200,6 +69498,7 @@ which bees and get all 3 targets if
 				local function setList(list)
 					cfg.toys.blenderlist = Viet69Blender.encode(list)
 					Viet69Blender.nextCheck = 0
+					if cfg.toys.blenderalt then Viet69Blender.alt.reset("blender") end
 					Viet69Blender.missingLog = {}
 					saveConfig()
 
